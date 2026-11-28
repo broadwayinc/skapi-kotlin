@@ -355,7 +355,7 @@ public class SkapiJava(
 
     /**
      * Opens the realtime connection. callback gets every message, notice and connection event as a
-     * Map {"type", "message", "sender", "sender_cid", "sender_rid", "code"}, on a background thread.
+     * Map {"type", "message", "sender", "sender_type", "sender_cid", "sender_rid", "code"}, on a background thread.
      * Completes with null once connected.
      */
     public fun connectRealtime(callback: Consumer<MutableMap<String, Any?>>): CompletableFuture<Void?> =

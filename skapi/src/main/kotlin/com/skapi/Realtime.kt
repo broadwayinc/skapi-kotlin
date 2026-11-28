@@ -21,7 +21,8 @@ import java.util.logging.Logger
  * server's 2 hour cut, and reconnects.
  *
  * The callback runs on a background thread with maps shaped as in skapi-js:
- * {"type", "message", "sender", "sender_cid", "sender_rid", "code"} for messages and notices, and
+ * {"type", "message", "sender", "sender_type", "sender_cid", "sender_rid", "code"} for messages and notices
+ * (sender_type: "owner", "admin" or "user", set by the server; absent on notices), and
  * {"type", "message"} for connection events (success, close, error, reconnect).
  */
 
@@ -448,6 +449,8 @@ internal class Realtime(val core: Core, @Volatile var callback: (JMap) -> Unit) 
             "type" to kind,
             "message" to payload,
             "sender" to data["#user_id"].takeIf { truthy(it) },
+            // "owner" | "admin" | "user", set by the server from the sender's verified token
+            "sender_type" to data["#sender_type"].takeIf { truthy(it) },
             "sender_cid" to (if (truthy(scid)) "cid:${if (scid is String) scid else jsJson(scid)}" else null),
             "sender_rid" to data["#srid"].takeIf { truthy(it) },
             "code" to data["#code"].takeIf { truthy(it) },

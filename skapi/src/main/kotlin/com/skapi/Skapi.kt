@@ -389,7 +389,7 @@ public class Skapi @JvmOverloads constructor(
 
     /**
      * Opens the realtime connection. callback(event) runs on a background thread for every message,
-     * notice and connection event: {"type", "message", "sender", "sender_cid", "sender_rid", "code"}.
+     * notice and connection event: {"type", "message", "sender", "sender_type", "sender_cid", "sender_rid", "code"}.
      * Returns once connected; reconnects on its own.
      */
     public suspend fun connectRealtime(callback: (JsonObject) -> Unit): Unit =
