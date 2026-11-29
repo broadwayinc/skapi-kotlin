@@ -337,9 +337,12 @@ private fun Core.dispatchForward(params: JMap, onStream: ((String, Int) -> Unit)
     if (truthy(body["body_b64"]) && truthy(body["data"])) throw perr("\"data\" cannot be sent with \"multipart\": true.")
     if (secretNamed && !secret) body.remove("secretName")
 
-    val token = if (signedIn) freshIdToken() else null
-    val extra = if (signedIn) session?.accessToken?.jwtToken?.let { mapOf("X-Access-Token" to it) } else null
-    var res = requester.request("csr", body, auth = signedIn, token = token, extraHeaders = extra)
+    val send = { token: String? ->
+        val extra = if (token != null) session?.accessToken?.jwtToken?.let { mapOf("X-Access-Token" to it) } else null
+        requester.request("csr", body, auth = signedIn, token = token, extraHeaders = extra)
+    }
+    // signed in: a TOKEN_OUTDATED answer refreshes the token and sends once more (sendSigned)
+    var res = if (signedIn) sendSigned { token -> send(token) } else send(null)
 
     val service = (params["service"] as? String)?.takeIf { it.isNotEmpty() } ?: this.service
     val rm = res.asMap()

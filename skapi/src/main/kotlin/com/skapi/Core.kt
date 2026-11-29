@@ -7,7 +7,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ThreadFactory
 
 /** The version of skapi-kotlin, sent to the server as skapi_version. */
-public const val SKAPI_VERSION: String = "2.7.0"
+public const val SKAPI_VERSION: String = "2.8.0"
 
 internal const val TOKEN_REFRESH_SKEW_SECONDS = 60 * 60 // refresh the ID token when it has less than an hour left
 
@@ -398,19 +398,46 @@ internal class Core(
         } else {
             ensureConnection()
         }
-        val token = if (auth) {
-            try {
-                freshIdToken(control)
-            } catch (e: SkapiException) {
-                // Marked so a caller can tell "this client could not get a token" (no answer from
-                // the sign-in service, or a session that is gone) from the server's answer. Not
-                // when the caller itself gave up (its deadline or abort).
-                if (control == null || !control.gaveUp()) e.tokenFailure = true
-                throw e
-            }
-        } else null
-        return requester.request(path, data, auth = auth, method = method, token = token, fetchOptions = fetchOptions,
-            ignoreService = ignoreService, control = control)
+        val send = { token: String? ->
+            requester.request(path, data, auth = auth, method = method, token = token, fetchOptions = fetchOptions,
+                ignoreService = ignoreService, control = control)
+        }
+        return if (auth) sendSigned(control) { token -> send(token) } else send(null)
+    }
+
+    /**
+     * send(idToken) with a fresh ID token. The server answers TOKEN_OUTDATED when the user's access
+     * changed after the token was issued (an admin lowered their access group): the token still
+     * claims the old one. The token is then refreshed, which brings the present access group, and
+     * send goes once more with the new token (as skapi-js requestCore). A second refusal is thrown
+     * as it is; a refresh that fails is thrown as a token failure, as for any call.
+     */
+    fun <T> sendSigned(control: RequestControl? = null, send: (String) -> T): T {
+        val token = markTokenFailure(control) { freshIdToken(control) }
+        try {
+            return send(token)
+        } catch (e: SkapiException) {
+            if (e.code != "TOKEN_OUTDATED" || session == null || control?.gaveUp() == true) throw e
+        }
+        val renewed = markTokenFailure(control) {
+            refreshSession(control = control) // forced, even when the token is not near its end
+            freshIdToken(control)
+        }
+        return send(renewed)
+    }
+
+    /**
+     * get() for a sign-in token. Its failure is marked so a caller can tell "this client could not
+     * get a token" (no answer from the sign-in service, or a session that is gone) from the
+     * server's answer. Not when the caller itself gave up (its deadline or abort).
+     */
+    private inline fun markTokenFailure(control: RequestControl?, get: () -> String): String {
+        try {
+            return get()
+        } catch (e: SkapiException) {
+            if (control == null || !control.gaveUp()) e.tokenFailure = true
+            throw e
+        }
     }
 
     /** The signed-in user's profile (a copy), or null. */

@@ -886,8 +886,11 @@ internal fun Core.consumeTicket(ticketId: String, methodIn: String = "POST", dat
     if (auth && method == "GET") throw perr("Signed-in consumption is POST only.")
     val route = if (auth) "tpa" else if (method == "GET") "tg" else "tp"
     val url = "https://${service.take(4)}.skapi.dev/$route/$service/$ticketId"
-    val token = if (auth) freshIdToken() else null
-    val reply = requester.request(url, if (truthy(data)) data else jmap(), method = method, token = token, ignoreService = true)
+    val send = { token: String? ->
+        requester.request(url, if (truthy(data)) data else jmap(), method = method, token = token, ignoreService = true)
+    }
+    // signed in: a TOKEN_OUTDATED answer refreshes the token and sends once more (sendSigned)
+    val reply = if (auth) sendSigned { token -> send(token) } else send(null)
     val rm = reply.asMap()
     if (rm != null && rm.containsKey("stage")) {
         throw skErr((rm["message"] as? String)?.takeIf { it.isNotEmpty() } ?: "Ticket failed.", (rm["code"] as? String)?.takeIf { it.isNotEmpty() } ?: "ERROR", rm)
