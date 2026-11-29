@@ -194,7 +194,14 @@ public class SkapiJava(
     @JvmOverloads
     public fun recoverAccount(redirect: String? = null): CompletableFuture<String> = call { skapi.recoverAccount(redirect) }
 
-    /** merge: true, or a list of profile field names. */
+    /**
+     * Signs in with a token from your OpenID provider (see Skapi.openIdLogin). merge: true, or a list
+     * of profile field names. Merging replaces the existing account's password and signs the account
+     * out on every device; the user can set a password of their own afterwards with a password reset.
+     * Fails with code "ACCOUNT_EXISTS" when the account exists and merge was not given: ask the user,
+     * then call again with merge. Fails with "MFA_REQUIRED" for an account with an authenticator app:
+     * call verifyMfa(code).
+     */
     @JvmOverloads
     public fun openIdLogin(token: String, id: String, merge: Any? = null, template: Map<String, *>? = null): CompletableFuture<MutableMap<String, Any?>> =
         call { map(skapi.openIdLogin(token, id, merge?.let { el(it) }, objOrNull(template))) }

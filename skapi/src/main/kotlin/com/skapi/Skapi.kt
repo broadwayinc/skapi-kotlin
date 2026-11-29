@@ -184,6 +184,28 @@ public class Skapi @JvmOverloads constructor(
     /**
      * Signs in with a token from your OpenID provider, through the OpenID logger set up as `id`.
      * merge: true, or a list of profile field names, to merge into an existing account.
+     *
+     * No password reaches the app: the server checks the provider's token and the account and
+     * answers with a short-lived sign-in proof (valid 5 minutes, one account); the SDK answers
+     * Cognito's custom auth challenge with it and Cognito issues the tokens to the app.
+     *
+     * Merging replaces the existing account's password and signs the account out on every device.
+     * When the account's e-mail is not the e-mail the OpenID provider shares, the account's e-mail
+     * stops counting as verified (the user can verify it again once signed in). After a merge the
+     * user can give the account a password of their own with a password reset.
+     *
+     * An OpenID user can also set a password of their own with a password reset (forgotPassword(),
+     * then resetPassword(); the code goes to the account's verified e-mail) and keep using OpenID
+     * sign-in. SDK 2.7.0 and older cannot sign in with OpenID on such an account.
+     *
+     * With record encryption on, the previous password sign-in is kept (the encryption keys are
+     * tied to that password). An account with an authenticator app also keeps it: throws
+     * "MFA_REQUIRED" as login() does, then call verifyMfa(code). An account with both a password of
+     * its own and an authenticator app throws "INVALID_REQUEST": sign in with the password.
+     *
+     * Throws code "ACCOUNT_EXISTS" ("The account already exists.") when the account exists and merge
+     * was not given: ask the user, then call again with merge. A refused or expired proof throws
+     * "INVALID_REQUEST": start the OpenID sign-in again.
      */
     public suspend fun openIdLogin(token: String, id: String, merge: JsonElement? = null, template: JsonObject? = null): JsonObject =
         io { core.openIdLogin(token, id, merge?.toAny(), template?.toAny().asMap()).toJsonObject() }

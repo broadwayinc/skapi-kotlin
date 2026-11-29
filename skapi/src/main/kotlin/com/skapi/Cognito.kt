@@ -12,7 +12,8 @@ import java.util.concurrent.TimeUnit
  *
  * Same requests, error codes and messages, retry timing and storage keys
  * (CognitoIdentityServiceProvider.<clientId>.LastAuthUser and .<username>.idToken / accessToken /
- * refreshToken / clockDrift). Sign-in is SRP only: the password never leaves the device. No device
+ * refreshToken / clockDrift). Password sign-in is SRP only: the password never leaves the device.
+ * The OpenID sign-in by proof (authenticateCustom) uses CUSTOM_AUTH without a password. No device
  * tracking (off on every Skapi user pool) and no text messages of any kind.
  */
 
@@ -219,6 +220,33 @@ internal class UserPool(val userPoolId: String, val clientId: String, val storag
             "ClientMetadata" to jmap(),
         ))
         return Pair(srpUsername, finish(srpUsername, answer))
+    }
+
+    /**
+     * CUSTOM_AUTH sign-in for an OpenID account (skapi 2.8.0): openid-logger answers with the full
+     * Cognito username and a short-lived proof instead of a password. The pool asks one
+     * CUSTOM_CHALLENGE (type "skapi_openid_proof"), answered once with the proof. Returns
+     * (username, Session) like authenticate(), or throws Challenge (SOFTWARE_TOKEN_MFA, or a
+     * challenge this sign-in does not answer) and CognitoError for a refusal. The proof is never kept.
+     */
+    fun authenticateCustom(username: String, proof: String): Pair<String, Session> {
+        val data = client.request("InitiateAuth", jmap(
+            "AuthFlow" to "CUSTOM_AUTH",
+            "ClientId" to clientId,
+            "AuthParameters" to jmap("USERNAME" to username),
+        ))
+        val type = data.m("ChallengeParameters")?.get("type") ?: "skapi_openid_proof"
+        if (data.s("ChallengeName") != "CUSTOM_CHALLENGE" || type != "skapi_openid_proof") {
+            // tokens straight away, or a challenge that is not the proof's: never answered with the proof
+            return Pair(username, finish(username, data))
+        }
+        val answer = client.request("RespondToAuthChallenge", jmap(
+            "ChallengeName" to "CUSTOM_CHALLENGE",
+            "ClientId" to clientId,
+            "Session" to data["Session"],
+            "ChallengeResponses" to jmap("USERNAME" to username, "ANSWER" to proof),
+        ))
+        return Pair(username, finish(username, answer))
     }
 
     private fun finish(username: String, answer: JMap): Session {

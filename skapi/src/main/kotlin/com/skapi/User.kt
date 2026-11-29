@@ -170,19 +170,30 @@ internal fun Core.requireSession() {
 
 // ---- sign-in ------------------------------------------------------------------------------------
 
-private fun Core.authenticate(name: String, password: String, raw: Boolean = false, isOpenId: Boolean = false): JMap {
+/**
+ * proof: an OpenID sign-in by proof (openid-logger's openid_auth answer). `name` is then the full
+ * Cognito username, `password` is null, and Cognito CUSTOM_AUTH is used instead of SRP. There is no
+ * password, so the encryption keyring is not touched (openIdLogin() takes the password path when
+ * encryption is on).
+ */
+private fun Core.authenticate(name: String, password: String?, raw: Boolean = false, isOpenId: Boolean = false, proof: String? = null): JMap {
     requestSignupConfirmation = null
     disabledAccount = null
     pendingMfa = null
     val pool = userPool()
     val username = if (raw) name else cognitoName(name)
+    val openIdRefused = "The OpenID sign-in could not be completed. Please try again."
     try {
-        val (srpUsername, session) = pool.authenticate(username, password)
+        val (srpUsername, session) = if (proof != null) pool.authenticateCustom(username, proof) else pool.authenticate(username, password ?: "")
         adoptSession(srpUsername, session)
         disabledAccount = null
-        encAfterLogin(password)
+        if (proof == null) encAfterLogin(password)
         return userCopy() ?: LinkedHashMap()
     } catch (ch: Challenge) {
+        if (proof != null && ch.name !in setOf("SOFTWARE_TOKEN_MFA", "SELECT_MFA_TYPE", "SMS_MFA", "MFA_SETUP")) {
+            // accounts that still need a password set are given the password path by the server
+            throw skErr(openIdRefused, "INVALID_REQUEST")
+        }
         return handleChallenge(ch, username, password)
     } catch (err: CognitoError) {
         val code = err.code
@@ -192,10 +203,15 @@ private fun Core.authenticate(name: String, password: String, raw: Boolean = fal
                 disabledAccount = username
                 throw SkapiException("This account is disabled.", "USER_IS_DISABLED", err)
             }
+            // a refused or expired proof: there is no password, the app can only start again
+            if (proof != null) throw SkapiException(openIdRefused, "INVALID_REQUEST", err)
             if (isOpenId) throw SkapiException("The account already exists.", "ACCOUNT_EXISTS", err)
             throw SkapiException("Incorrect username or password.", "INCORRECT_USERNAME_OR_PASSWORD", err)
         }
-        if (code == "UserNotFoundException") throw SkapiException("Incorrect username or password.", "INCORRECT_USERNAME_OR_PASSWORD", err)
+        if (code == "UserNotFoundException") {
+            if (proof != null) throw SkapiException(openIdRefused, "INVALID_REQUEST", err)
+            throw SkapiException("Incorrect username or password.", "INCORRECT_USERNAME_OR_PASSWORD", err)
+        }
         if (code == "UserNotConfirmedException") {
             requestSignupConfirmation = username
             throw SkapiException("User's signup confirmation is required.", "SIGNUP_CONFIRMATION_NEEDED", err)
@@ -210,7 +226,7 @@ private fun Core.authenticate(name: String, password: String, raw: Boolean = fal
     }
 }
 
-private fun Core.handleChallenge(ch: Challenge, username: String, password: String): JMap {
+private fun Core.handleChallenge(ch: Challenge, username: String, password: String?): JMap {
     val pool = userPool()
     val srpUsername = ch.parameters.s("USER_ID_FOR_SRP")?.takeIf { it.isNotEmpty() } ?: username
     when (ch.name) {
@@ -218,7 +234,8 @@ private fun Core.handleChallenge(ch: Challenge, username: String, password: Stri
             disabledAccount = null
             requestSignupConfirmation = username
             val attrs = (ch.parameters.s("userAttributes")?.takeIf { it.isNotEmpty() } ?: "{}").let { parseJsonOrNull(it).getOrNull().asMap() } ?: LinkedHashMap()
-            if (attrs["custom:signup_ticket"] in setOf("PASS", "MEMBER", "OIDPASS")) {
+            // password is null only on the OpenID sign-in by proof, which never gets here
+            if (password != null && attrs["custom:signup_ticket"] in setOf("PASS", "MEMBER", "OIDPASS")) {
                 // an account an admin created, an invitation, or an OpenID account: confirmed by
                 // setting the same password
                 val session = try {
@@ -249,8 +266,8 @@ private fun Core.handleChallenge(ch: Challenge, username: String, password: Stri
     throw skErr("Unsupported sign-in step: ${ch.name}.", "INVALID_REQUEST")
 }
 
-private fun Core.authenticateWrapped(name: String, password: String, raw: Boolean = false, isOpenId: Boolean = false): JMap = try {
-    authenticate(name, password, raw, isOpenId)
+private fun Core.authenticateWrapped(name: String, password: String?, raw: Boolean = false, isOpenId: Boolean = false, proof: String? = null): JMap = try {
+    authenticate(name, password, raw, isOpenId, proof)
 } catch (e: CognitoError) {
     throw parsedCognitoError(e)
 } catch (e: IllegalStateException) {
@@ -669,7 +686,20 @@ internal fun Core.openIdLogin(token: String, id: String, mergeIn: Any? = null, t
         if (t !is String || t.isEmpty()) throw perr("\"template.welcome\" should be a non-empty <string> (template message_id).")
         body["template_welcome"] = t
     }
+    // Sign in by proof (Cognito custom auth): no password reaches this SDK. Not with encryption on:
+    // an OpenID user's keyring is wrapped under the password only the old answer carries.
+    if (enc == null) body["custom_auth"] = true
+    // ACCOUNT_EXISTS (the account exists and merge was not asked) comes back as the server's error.
     val reply = call("openid-logger", body).asMap() ?: LinkedHashMap()
+    val openIdAuth = reply.m("openid_auth")
+    val proofUser = openIdAuth.s("username")
+    val proof = openIdAuth.s("proof")
+    if (!proofUser.isNullOrEmpty() && !proof.isNullOrEmpty()) {
+        // the proof lives 5 minutes: used right away, never stored
+        val profile = authenticateWrapped(proofUser, null, raw = true, isOpenId = true, proof = proof)
+        return jmap("userProfile" to profile, "openid" to reply["openid"])
+    }
+    // an older server, or the server chose the password path: "<suffix>#<password>"
     val logger = (reply["logger"]?.let { if (it is String) it else jsJson(it) } ?: "").split("#")
     val profile = authenticateWrapped("$service-${logger[0]}", if (logger.size > 1) logger[1] else "", raw = true, isOpenId = true)
     return jmap("userProfile" to profile, "openid" to reply["openid"])
