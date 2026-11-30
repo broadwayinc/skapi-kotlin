@@ -723,7 +723,15 @@ internal fun Core.openIdLogin(token: String, id: String, mergeIn: Any? = null, t
     // an OpenID user's keyring is wrapped under the password only the old answer carries.
     if (enc == null) body["custom_auth"] = true
     // ACCOUNT_EXISTS (the account exists and merge was not asked) comes back as the server's error.
-    val reply = call("openid-logger", body).asMap() ?: LinkedHashMap()
+    val reply = (try {
+        call("openid-logger", body)
+    } catch (err: SkapiException) {
+        // an older server refuses the custom_auth key: send once more without it (password path)
+        val msg = err.message.lowercase()
+        if (!body.containsKey("custom_auth") || err.code != "INVALID_REQUEST" || "custom_auth" !in msg || "invalid" !in msg) throw err
+        body.remove("custom_auth")
+        call("openid-logger", body)
+    }).asMap() ?: LinkedHashMap()
     val openIdAuth = reply.m("openid_auth")
     val proofUser = openIdAuth.s("username")
     val proof = openIdAuth.s("proof")
