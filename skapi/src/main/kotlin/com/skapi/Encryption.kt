@@ -104,6 +104,8 @@ internal class EncState(val cfg: EncConfig) {
     @Volatile var keyringRecordId = ""
     @Volatile var userId = ""
     var pins: MutableMap<String, String> = ConcurrentHashMap()
+    /** the pins as the keyring last held them when this device read or wrote it (see persistPins) */
+    @Volatile var pinsRead: Map<String, String> = emptyMap()
     val peerPub: MutableMap<String, Pair<ByteArray, String>> = ConcurrentHashMap()
     val deks: MutableMap<String, DekEntry> = ConcurrentHashMap()
     val passthrough: MutableMap<String, JMap> = ConcurrentHashMap()
@@ -131,6 +133,7 @@ internal class EncState(val cfg: EncConfig) {
         keyringRecordId = ""
         userId = ""
         pins = ConcurrentHashMap()
+        pinsRead = emptyMap()
         peerPub.clear()
         deks.clear()
         passthrough.clear()
@@ -265,7 +268,6 @@ private fun Core.unlockFromDevice(s: EncState): Boolean {
     val store = s.cfg.deviceKeyStore ?: return false
     val uid = me()
     if (uid.isEmpty() || !s.cfg.persistDevice || s.status == "unlocked") return false
-    if (user?.get("is_openid") == true) return false
     val stored = store.load(deviceEntry(s)) ?: return false
     val keyring = findKeyring(uid)
     if (keyring == null) {
@@ -333,21 +335,67 @@ private fun Core.openWithPassword(data: JMap?, password: String, uid: String): B
     return null
 }
 
+/** A keyring wrap's identity: its id, or its ciphertext for a wrap written without an id. */
+private fun wrapKey(w: Any?): String {
+    val m = w.asMap() ?: return ""
+    return m.s("id")?.takeIf { it.isNotEmpty() } ?: m.s("ct") ?: ""
+}
+
+/**
+ * Writes a change to the keyring. base is the keyring data this writer read and next is that data
+ * with its change made. Another device can write the keyring between that read and this write (a
+ * password change, a recovery unlock, a new recovery code), and writing next as it is would erase
+ * what that device added. So the latest keyring is read again right before the write and only THIS
+ * writer's change is applied to it: the wraps it added and removed (by wrap id) and the other fields
+ * it changed. A wrap another writer added since stays, and a wrap this writer removed is never
+ * written back. The record API has no conditional write. With one writer the result is next.
+ * mergeLatest, when given, makes a further change to the merged data from the latest data (persistPins
+ * merges the sealed pins with it). As skapi-js writeKeyringChange.
+ */
+private fun Core.writeKeyringChange(recordId: String, base: JMap?, next: JMap, mergeLatest: ((latest: JMap?, merged: JMap) -> Unit)? = null) {
+    val baseWraps = base.l("wraps") ?: jlist()
+    val nextWraps = next.l("wraps") ?: jlist()
+    val baseKeys = baseWraps.map { wrapKey(it) }.toSet()
+    val nextKeys = nextWraps.map { wrapKey(it) }.toSet()
+    val added = nextWraps.filter { wrapKey(it) !in baseKeys }
+    val removed = baseKeys.filter { it !in nextKeys }.toSet()
+
+    val latest = getRecords(jmap("record_id" to recordId), jmap("limit" to 1L)).l("list")?.firstOrNull().asMap()?.m("data") ?: base
+    val merged = latest.copyMap()
+    for (k in (base?.keys ?: emptySet<String>()) + next.keys) {
+        if (k == "wraps" || k == "updated") continue
+        if (jsJson(base?.get(k)) != jsJson(next[k])) {
+            if (next.containsKey(k)) merged[k] = next[k] else merged.remove(k)
+        }
+    }
+    val wraps = (latest.l("wraps") ?: jlist()).filter { wrapKey(it) !in removed }.toMutableList()
+    val have = wraps.map { wrapKey(it) }.toMutableSet()
+    for (w in added) if (have.add(wrapKey(w))) wraps.add(w)
+    merged["wraps"] = wraps
+    merged["updated"] = next["updated"] ?: System.currentTimeMillis()
+    mergeLatest?.invoke(latest, merged)
+    postRecord(merged, jmap("record_id" to recordId))
+}
+
+/** The keyring's sealed pins (peer user id to key fingerprint): empty when there are none, null when they cannot be opened. */
+private fun Core.openPins(p: JMap?, mk: ByteArray, uid: String): MutableMap<String, String>? {
+    val pins = LinkedHashMap<String, String>()
+    if (p == null || !truthy(p["ct"])) return pins
+    return try {
+        val opened = parseJson(utf8Dec(openGcm(mk, b64uDec(p["iv"]), b64uDec(p["ct"]), utf8("$ENC_V|pins|$service/$owner|$uid")))).asMap()
+        if (opened != null) for ((k, v) in opened) if (v is String) pins[k] = v
+        pins
+    } catch (e: Exception) {
+        null
+    }
+}
+
 private fun Core.adoptKeyring(keyring: JMap, mk: ByteArray, uid: String) {
     val s = enc!!
     val data = keyring.m("data") ?: throw perr("The encryption keyring is malformed.", "ENCRYPTION_KEYRING_CORRUPT")
     val ik = data.m("ik") ?: throw perr("The encryption keyring is malformed.", "ENCRYPTION_KEYRING_CORRUPT")
     val pkcs8 = openGcm(mk, b64uDec(ik["iv"]), b64uDec(ik["ct"]), utf8(eS("ik", uid)))
-    val pins: MutableMap<String, String> = ConcurrentHashMap()
-    val p = data.m("pins")
-    if (p != null && truthy(p["ct"])) {
-        try {
-            val opened = parseJson(utf8Dec(openGcm(mk, b64uDec(p["iv"]), b64uDec(p["ct"]), utf8("$ENC_V|pins|$service/$owner|$uid")))).asMap()
-            if (opened != null) for ((k, v) in opened) if (v is String) pins[k] = v
-        } catch (e: Exception) {
-            pins.clear()
-        }
-    }
+    val pins: MutableMap<String, String> = ConcurrentHashMap(openPins(data.m("pins"), mk, uid) ?: emptyMap())
     s.mk = mk
     s.ikPriv = loadPkcs8(pkcs8)
     s.pubRaw = b64uDec(data["pub"])
@@ -355,6 +403,7 @@ private fun Core.adoptKeyring(keyring: JMap, mk: ByteArray, uid: String) {
     s.keyringRecordId = keyring.s("record_id") ?: ""
     s.userId = uid
     s.pins = pins
+    s.pinsRead = HashMap(pins)
     s.status = "unlocked"
     s.reason = ""
     try {
@@ -470,12 +519,7 @@ private fun Core.provisionKeyring(password: String, uid: String) {
  */
 private fun Core.ensureKeyring(password: String, create: Boolean = true) {
     val s = enc ?: return
-    val u = user ?: return
-    if (u["is_openid"] == true) {
-        s.status = "locked"
-        s.reason = "OPENID_UNSUPPORTED"
-        return
-    }
+    if (user == null) return
     val uid = me()
     val keyring = findKeyring(uid)
     if (keyring != null) {
@@ -511,7 +555,12 @@ internal fun Core.encClear(keepDevice: Boolean = false) {
     s.clear(keepRecovery = keepDevice)
 }
 
-internal fun Core.encRewrapPassword(current: String, new: String): JMap? {
+/**
+ * Adds a wrap under the new password to the keyring, before the password changes. Returns the ids of
+ * the password wraps that were there before it, for encPruneWraps() to remove once the password has
+ * changed, or null when encryption is off.
+ */
+internal fun Core.encRewrapPassword(current: String, new: String): List<String>? {
     val s = enc ?: return null
     encAwaitDevice()
     if (s.status != "unlocked" || s.mk == null) {
@@ -524,28 +573,35 @@ internal fun Core.encRewrapPassword(current: String, new: String): JMap? {
     val uid = me()
     val mk = openWithPassword(keyring.m("data"), current, uid)
         ?: throw perr("Incorrect current password: the encryption keyring was not re-wrapped.", "ENCRYPTION_BAD_PASSWORD")
-    val data = keyring.m("data").copyMap()
+    val base = keyring.m("data")
+    val data = base.copyMap()
     val wraps = data.l("wraps").copyList()
     wraps.add(passwordWrap(mk, new, uid))
     data["wraps"] = wraps
     data["updated"] = System.currentTimeMillis()
-    postRecord(data, jmap("record_id" to s.keyringRecordId))
-    return data
+    writeKeyringChange(s.keyringRecordId, base, data)
+    return wrapsOf(base, "password").map { wrapKey(it) }
 }
 
-internal fun Core.encPruneWraps() {
+/**
+ * Drops the old password wraps after the password changed. stale is what encRewrapPassword()
+ * returned: only those wraps are removed, so a wrap another device added meanwhile stays.
+ */
+internal fun Core.encPruneWraps(stale: List<String>) {
     val s = enc ?: return
     if (s.status != "unlocked") return
     try {
         val keyring = getRecords(jmap("record_id" to s.keyringRecordId), jmap("limit" to 1L)).l("list")!![0].asMap()!!
-        val data = keyring.m("data").copyMap()
-        val pw = wrapsOf(data, "password")
-        if (pw.size > 1) {
-            val wraps = jlist(pw[0])
-            for (w in data.l("wraps") ?: jlist()) if (w.asMap()?.get("p") != "password") wraps.add(w)
-            data["wraps"] = wraps
+        val base = keyring.m("data")
+        val wraps = base.l("wraps") ?: jlist()
+        val drop = stale.toSet()
+        val next = wraps.filter { it.asMap()?.get("p") != "password" || wrapKey(it) !in drop }.toMutableList()
+        // never leave the keyring with no password wrap at all
+        if (next.size < wraps.size && next.any { it.asMap()?.get("p") == "password" }) {
+            val data = base.copyMap()
+            data["wraps"] = next
             data["updated"] = System.currentTimeMillis()
-            postRecord(data, jmap("record_id" to s.keyringRecordId))
+            writeKeyringChange(s.keyringRecordId, base, data)
         }
     } catch (e: Exception) {
         log.warning("skapi encryption: old password wrap not pruned: $e")
@@ -604,10 +660,24 @@ private fun Core.persistPins() {
     val mk = s.mk ?: return
     if (s.keyringRecordId.isEmpty()) return
     val keyring = getRecords(jmap("record_id" to s.keyringRecordId), jmap("limit" to 1L)).l("list")!![0].asMap()!!
-    val data = keyring.m("data").copyMap()
-    data["pins"] = seal(mk, utf8(jsJson(LinkedHashMap<String, Any?>(s.pins))), utf8("$ENC_V|pins|$service/$owner|${s.userId}"))
+    val base = keyring.m("data")
+    val data = base.copyMap()
     data["updated"] = System.currentTimeMillis()
-    postRecord(data, jmap("record_id" to s.keyringRecordId))
+    val uid = s.userId
+    // Only the pins this device made since it last read them are written onto the latest pins, so a
+    // pin another device wrote meanwhile stays (and is taken up here).
+    val read = s.pinsRead
+    val mine = HashMap(s.pins).filter { (k, v) -> read[k] != v }
+    var written: Map<String, String> = emptyMap()
+    writeKeyringChange(s.keyringRecordId, base, data) { latest, merged ->
+        val pins = openPins(latest.m("pins"), mk, uid) ?: LinkedHashMap(s.pins)
+        pins.putAll(mine)
+        merged["pins"] = seal(mk, utf8(jsJson(LinkedHashMap<String, Any?>(pins))), utf8("$ENC_V|pins|$service/$owner|$uid"))
+        written = pins
+    }
+    if (enc !== s || s.mk !== mk) return // locked or signed out meanwhile
+    s.pinsRead = HashMap(written)
+    for ((k, v) in written) if (k !in mine) s.pins[k] = v
 }
 
 // ---- write ---------------------------------------------------------------------------------------------
@@ -1329,6 +1399,11 @@ internal fun Core.unlockEncryptionWithRecoveryCode(code: String, password: Strin
     val s = enc ?: throw perr("Encryption is not enabled for this instance.", "INVALID_REQUEST")
     if (!signedIn()) throw perr("User login is required. Reset the password and log in first, then use the encryption recovery code.", "INVALID_REQUEST")
     if (code.isEmpty()) throw perr("\"code\" is required.")
+    // The keyring is re-wrapped under password below and every older password wrap is deleted, so a
+    // typo there would leave it openable by the new recovery code only. Cognito checks it is the
+    // account's current password first; a wrong one throws INCORRECT_USERNAME_OR_PASSWORD and
+    // changes nothing. The session itself is not touched by the check.
+    if (!password.isNullOrEmpty()) verifyCurrentPassword(password)
     val uid = me()
     val keyring = findKeyring(uid) ?: throw perr("This account has no encryption keyring, so there is nothing to recover.", "NOT_EXISTS")
     val raw = decodeRecoveryCode(code)
@@ -1364,7 +1439,7 @@ internal fun Core.unlockEncryptionWithRecoveryCode(code: String, password: Strin
     }
     data["wraps"] = wraps
     data["updated"] = System.currentTimeMillis()
-    postRecord(data, jmap("record_id" to keyring["record_id"]))
+    writeKeyringChange(keyring.s("record_id") ?: "", keyring.m("data"), data)
     saveDevice(s)
     return jmap("status" to "unlocked", "repaired" to repaired, "encryptionRecoveryCode" to newCode)
 }
@@ -1393,11 +1468,12 @@ internal fun Core.regenerateEncryptionRecoveryCode(): JMap {
     wraps.add(w)
     data["wraps"] = wraps
     data["updated"] = System.currentTimeMillis()
-    postRecord(data, jmap("record_id" to s.keyringRecordId))
+    writeKeyringChange(s.keyringRecordId, keyring.m("data"), data)
     return jmap("encryptionRecoveryCode" to code)
 }
 
 internal fun Core.pinPeerKey(userId: String, fingerprint: String) {
+    encAwaitDevice()
     val s = enc
     if (s == null || s.status != "unlocked") throw perr("Encryption is locked.", "ENCRYPTION_LOCKED")
     s.pins[userId] = fingerprint

@@ -160,10 +160,20 @@ internal class UserPool(val userPoolId: String, val clientId: String, val storag
 
     fun clearCachedTokens(username: String) {
         val p = "$keyPrefix.$username"
-        for (key in listOf("$p.idToken", "$p.accessToken", "$p.refreshToken", "$keyPrefix.LastAuthUser", "$p.clockDrift", "$p.userData")) {
+        for (key in listOf("$p.idToken", "$p.accessToken", "$p.refreshToken", "$keyPrefix.LastAuthUser", "$p.clockDrift", "$p.userData", "$p.openIdPassword")) {
             storage.removeItem(key)
         }
     }
+
+    /**
+     * Kept with the tokens: whether username was signed in by openIdLogin() with the password the
+     * server handed the SDK, so a restored session knows it too (see Core.openIdPasswordUser).
+     */
+    fun cacheOpenIdPassword(username: String, on: Boolean) {
+        if (on) storage.setItem("$keyPrefix.$username.openIdPassword", "1") else storage.removeItem("$keyPrefix.$username.openIdPassword")
+    }
+
+    fun cachedOpenIdPassword(username: String): Boolean = storage.getItem("$keyPrefix.$username.openIdPassword") == "1"
 
     fun cachedSession(username: String): Session? {
         val p = "$keyPrefix.$username"
@@ -193,6 +203,27 @@ internal class UserPool(val userPoolId: String, val clientId: String, val storag
      * step (NEW_PASSWORD_REQUIRED, SOFTWARE_TOKEN_MFA, ...) and CognitoError for a refusal.
      */
     fun authenticate(username: String, password: String): Pair<String, Session> {
+        val (srpUsername, answer) = srpPasswordVerifier(username, password)
+        return Pair(srpUsername, finish(srpUsername, answer))
+    }
+
+    /**
+     * Checks that password is the account's current password with the same SRP exchange as
+     * authenticate(). Nothing is stored or returned: the tokens of a successful check are dropped,
+     * and the signed-in session is left as it is. Returns when the password is correct (tokens, or
+     * a next step that only follows a correct password); throws CognitoError for a refusal
+     * (NotAuthorizedException for a wrong password), or for an answer it cannot read as either.
+     */
+    fun verifyPassword(username: String, password: String) {
+        val (_, answer) = srpPasswordVerifier(username, password)
+        val name = answer.s("ChallengeName")
+        if (answer.m("AuthenticationResult") != null ||
+            name in setOf("SOFTWARE_TOKEN_MFA", "SMS_MFA", "SELECT_MFA_TYPE", "MFA_SETUP", "NEW_PASSWORD_REQUIRED")) return
+        throw CognitoError("The password could not be checked: unexpected sign-in step $name.", "UnexpectedChallenge")
+    }
+
+    /** InitiateAuth USER_SRP_AUTH, then the PASSWORD_VERIFIER answer. Returns (username for SRP, the raw answer). */
+    private fun srpPasswordVerifier(username: String, password: String): Pair<String, JMap> {
         val helper = SrpHelper(poolName)
         val data = client.request("InitiateAuth", jmap(
             "AuthFlow" to "USER_SRP_AUTH",
@@ -219,7 +250,7 @@ internal class UserPool(val userPoolId: String, val clientId: String, val storag
             "Session" to data["Session"],
             "ClientMetadata" to jmap(),
         ))
-        return Pair(srpUsername, finish(srpUsername, answer))
+        return Pair(srpUsername, answer)
     }
 
     /**

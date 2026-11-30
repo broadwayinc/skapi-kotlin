@@ -18,8 +18,11 @@ internal const val TOKEN_REFRESH_SKEW_SECONDS = 60 * 60 // refresh the ID token 
  */
 internal const val TOKEN_REFRESH_TIME_LIMIT_MS = 15_000L
 
-/** The password-free state of a sign-in waiting for an authenticator code. */
-internal class PendingMfa(val username: String, val session: String?, val password: String?)
+/**
+ * The state of a sign-in waiting for an authenticator code. openIdPassword: the password is the one
+ * openIdLogin() was handed by the server.
+ */
+internal class PendingMfa(val username: String, val session: String?, val password: String?, val openIdPassword: Boolean = false)
 
 /** One token refresh: done completes when it ends, error is what it failed with. */
 internal class RefreshFlight(val seq: Long) {
@@ -53,6 +56,17 @@ internal class Core(
     @Volatile var pool: UserPool? = null
     @Volatile var session: Session? = null
     @Volatile var cognitoUsername: String? = null
+    /**
+     * The Cognito username openIdLogin() signed in with the password the server handed the SDK (the
+     * app never saw it), or null for any other sign-in.
+     */
+    @Volatile var openIdPasswordUser: String? = null
+
+    /** Sets openIdPasswordUser for a new sign-in as username, in memory and next to its stored tokens. */
+    fun markOpenIdPassword(username: String, on: Boolean) {
+        openIdPasswordUser = if (on) username else null
+        pool?.cacheOpenIdPassword(username, on)
+    }
     @Volatile var user: JMap? = null
     @Volatile var restored = false
     val lock = Any()
@@ -179,6 +193,7 @@ internal class Core(
                     }
                 }
                 adoptSession(username, session)
+                openIdPasswordUser = if (pool.cachedOpenIdPassword(username)) username else null
                 if (user?.get("anonymous") == true) {
                     // a temporary account restored from storage: check it still exists, and keep it alive
                     startAnonymousKeepAlive(beatNow = true)
@@ -208,7 +223,7 @@ internal class Core(
             pool?.let { p ->
                 // the previous user's tokens leave the storage
                 stopAnonymousKeepAlive()
-                for (key in listOf("idToken", "accessToken", "refreshToken", "clockDrift", "userData")) {
+                for (key in listOf("idToken", "accessToken", "refreshToken", "clockDrift", "userData", "openIdPassword")) {
                     p.storage.removeItem("${p.keyPrefix}.$previous.$key")
                 }
             }
@@ -230,6 +245,7 @@ internal class Core(
         synchronized(sessionLock) {
             session = null
             cognitoUsername = null
+            openIdPasswordUser = null
             user = null
             signOuts += 1 // a refresh still running from before this point is not adopted
             restoreRefreshedToken = null
@@ -354,7 +370,10 @@ internal class Core(
         pool.clearCachedTokens(username)
         val s = session
         val u = cognitoUsername
-        if (s != null && !u.isNullOrEmpty()) pool.cacheTokens(u, s)
+        if (s != null && !u.isNullOrEmpty()) {
+            pool.cacheTokens(u, s)
+            pool.cacheOpenIdPassword(u, openIdPasswordUser == u)
+        }
         throw skErr("User login is required.", "INVALID_REQUEST")
     }
 

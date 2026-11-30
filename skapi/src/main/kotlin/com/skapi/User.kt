@@ -168,6 +168,34 @@ internal fun Core.requireSession() {
     if (!signedIn()) throw skErr("User login is required.", "INVALID_REQUEST")
 }
 
+/**
+ * Throws unless password is the signed-in account's current password: an SRP check (InitiateAuth
+ * USER_SRP_AUTH, then PASSWORD_VERIFIER) for the account's own username. Used by
+ * unlockEncryptionWithRecoveryCode() before it re-wraps the keyring under that password. The
+ * session, its stored tokens and the listeners are not touched, and the check's tokens are dropped.
+ * A session openIdLogin() signed in with the password the server handed the SDK is not checked: the
+ * app never saw that password, so it cannot give it here. That is kept with the stored tokens, so a
+ * restored session is not checked either.
+ */
+internal fun Core.verifyCurrentPassword(password: String) {
+    val username = cognitoUsername
+    if (username.isNullOrEmpty() || !signedIn()) throw skErr("User login is required.", "INVALID_REQUEST")
+    if (openIdPasswordUser == username) return
+    try {
+        userPool().verifyPassword(username, password)
+    } catch (err: CognitoError) {
+        val message = err.message ?: ""
+        if (err.code == "NotAuthorizedException" && "User is disabled." !in message) {
+            throw SkapiException("The password is not this account's current password.", "INCORRECT_USERNAME_OR_PASSWORD", err)
+        }
+        if (err.code == "TooManyRequestsException" || err.code == "LimitExceededException") {
+            throw SkapiException("Too many attempts. Please try again later.", "REQUEST_EXCEED", err)
+        }
+        if (err.code == "NetworkError") throw SkapiException("Network error", "NETWORK_ERROR", err)
+        throw parsedCognitoError(err)
+    }
+}
+
 // ---- sign-in ------------------------------------------------------------------------------------
 
 /**
@@ -186,6 +214,7 @@ private fun Core.authenticate(name: String, password: String?, raw: Boolean = fa
     try {
         val (srpUsername, session) = if (proof != null) pool.authenticateCustom(username, proof) else pool.authenticate(username, password ?: "")
         adoptSession(srpUsername, session)
+        markOpenIdPassword(srpUsername, isOpenId && proof == null)
         disabledAccount = null
         if (proof == null) encAfterLogin(password)
         return userCopy() ?: LinkedHashMap()
@@ -194,7 +223,7 @@ private fun Core.authenticate(name: String, password: String?, raw: Boolean = fa
             // accounts that still need a password set are given the password path by the server
             throw skErr(openIdRefused, "INVALID_REQUEST")
         }
-        return handleChallenge(ch, username, password)
+        return handleChallenge(ch, username, password, isOpenId && proof == null)
     } catch (err: CognitoError) {
         val code = err.code
         val message = err.message ?: ""
@@ -226,7 +255,8 @@ private fun Core.authenticate(name: String, password: String?, raw: Boolean = fa
     }
 }
 
-private fun Core.handleChallenge(ch: Challenge, username: String, password: String?): JMap {
+/** openIdPassword: the password is the one openIdLogin() was handed by the server. */
+private fun Core.handleChallenge(ch: Challenge, username: String, password: String?, openIdPassword: Boolean = false): JMap {
     val pool = userPool()
     val srpUsername = ch.parameters.s("USER_ID_FOR_SRP")?.takeIf { it.isNotEmpty() } ?: username
     when (ch.name) {
@@ -241,11 +271,12 @@ private fun Core.handleChallenge(ch: Challenge, username: String, password: Stri
                 val session = try {
                     pool.completeNewPassword(srpUsername, password, ch.session)
                 } catch (next: Challenge) {
-                    return handleChallenge(next, username, password)
+                    return handleChallenge(next, username, password, openIdPassword)
                 } catch (err: CognitoError) {
                     throw SkapiException(err.message ?: "Failed to authenticate user.", err.code, err)
                 }
                 adoptSession(srpUsername, session)
+                markOpenIdPassword(srpUsername, openIdPassword)
                 encAfterLogin(password)
                 return userCopy() ?: LinkedHashMap()
             }
@@ -253,12 +284,12 @@ private fun Core.handleChallenge(ch: Challenge, username: String, password: Stri
         }
         "SOFTWARE_TOKEN_MFA" -> {
             // the password stays in memory only until verifyMfa, to open the encryption keyring
-            pendingMfa = PendingMfa(srpUsername, ch.session, password)
+            pendingMfa = PendingMfa(srpUsername, ch.session, password, openIdPassword)
             throw skErr("A code from the authenticator app is required to sign in. Call verifyMfa() with the code.", "MFA_REQUIRED")
         }
         "SELECT_MFA_TYPE" -> {
             val next = pool.selectMfaType(srpUsername, "SOFTWARE_TOKEN_MFA", ch.session)
-            return handleChallenge(next, username, password)
+            return handleChallenge(next, username, password, openIdPassword)
         }
         "SMS_MFA" -> throw skErr("Sign-in codes by SMS are not supported.", "INVALID_REQUEST")
         "MFA_SETUP" -> throw skErr("The account must set up an authenticator app before signing in.", "INVALID_REQUEST")
@@ -332,6 +363,7 @@ internal fun Core.verifyMfa(codeIn: String): JMap {
     }
     pendingMfa = null
     adoptSession(pending.username, session)
+    markOpenIdPassword(pending.username, pending.openIdPassword)
     disabledAccount = null
     encAfterLogin(pending.password)
     return userCopy() ?: LinkedHashMap()
@@ -393,6 +425,7 @@ internal fun Core.loginWithToken(idToken: String, accessToken: String, refreshTo
     val session = Session(idToken, accessToken, refreshToken)
     val username = payload["cognito:username"] as? String ?: throw skErr("Invalid session.", "INVALID_REQUEST")
     adoptSession(username, session)
+    markOpenIdPassword(username, false)
     userPool().cacheTokens(username, session)
     return userCopy() ?: LinkedHashMap()
 }
@@ -578,7 +611,7 @@ internal fun Core.changePassword(currentPassword: String, newPassword: String): 
         }
         throw parsedCognitoError(err)
     }
-    if (rewrapped != null) encPruneWraps()
+    if (rewrapped != null) encPruneWraps(rewrapped)
     return "SUCCESS: Password has been changed."
 }
 
