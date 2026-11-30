@@ -335,6 +335,44 @@ private fun Core.openWithPassword(data: JMap?, password: String, uid: String): B
     return null
 }
 
+/** True when one of the password wraps in wraps opens under password. */
+private fun Core.passwordWrapOpens(wraps: List<Any?>?, password: String, uid: String): Boolean {
+    val data = jmap("wraps" to (wraps ?: jlist()))
+    if (wrapsOf(data, "password").isEmpty()) return false
+    return try {
+        openWithPassword(data, password, uid) != null
+    } catch (e: Exception) {
+        false
+    }
+}
+
+/**
+ * In a session openIdLogin() signed in with the password the server handed the SDK (encryption
+ * on): adds a password wrap under that password to the keyring when none opens under it yet, so the
+ * next openIdLogin() on any device opens the keyring without the recovery code. typed is the
+ * password the keyring was just opened with (nothing to add when it is that password). Best effort:
+ * a failure never fails the unlock (the next openIdLogin() then stays locked, as before).
+ */
+private fun Core.addOpenIdWrap(typed: String?) {
+    val s = enc ?: return
+    val d = openIdSignInPassword() ?: return
+    val mk = s.mk
+    if (d == typed || s.status != "unlocked" || mk == null || s.keyringRecordId.isEmpty()) return
+    try {
+        val keyring = getRecords(jmap("record_id" to s.keyringRecordId), jmap("limit" to 1L)).l("list")?.firstOrNull().asMap() ?: return
+        val base = keyring.m("data")
+        if (passwordWrapOpens(base.l("wraps"), d, s.userId)) return
+        val data = base.copyMap()
+        val wraps = data.l("wraps").copyList()
+        wraps.add(passwordWrap(mk, d, s.userId))
+        data["wraps"] = wraps
+        data["updated"] = System.currentTimeMillis()
+        if (s.status == "unlocked" && s.mk === mk) writeKeyringChange(s.keyringRecordId, base, data)
+    } catch (e: Exception) {
+        log.warning("skapi encryption: the keyring was not wrapped for the next OpenID sign-in: $e")
+    }
+}
+
 /** A keyring wrap's identity: its id, or its ciphertext for a wrap written without an id. */
 private fun wrapKey(w: Any?): String {
     val m = w.asMap() ?: return ""
@@ -1353,6 +1391,8 @@ internal fun Core.unlockEncryption(password: String): JMap {
     encAwaitDevice()
     ensureKeyring(password, create = false) // opens an existing keyring only
     if (s.status != "unlocked") throw perr("Encryption could not be unlocked: ${s.reason}", "ENCRYPTION_LOCKED")
+    // an openIdLogin() session opened with the old password: the next openIdLogin() opens it too
+    addOpenIdWrap(password)
     return jmap("status" to "unlocked")
 }
 
@@ -1430,6 +1470,14 @@ internal fun Core.unlockEncryptionWithRecoveryCode(code: String, password: Strin
         wraps = wraps.filter { it.asMap()?.get("p") != "password" }.toMutableList()
         wraps.add(passwordWrap(mk, password, uid))
         repaired = true
+    }
+    // A session openIdLogin() signed in with the password the server handed the SDK: the keyring was
+    // locked under something else (the old password of a merged account, an older OpenID password).
+    // A wrap under this sign-in's password is added unless one already opens, so the next
+    // openIdLogin() on any device opens the keyring without the code. Every other wrap stays.
+    val openIdPassword = openIdSignInPassword()
+    if (openIdPassword != null && openIdPassword != password && !passwordWrapOpens(wraps, openIdPassword, uid)) {
+        wraps.add(passwordWrap(mk, openIdPassword, uid))
     }
     if (s.cfg.recovery == "code") {
         val (w, c) = recoveryWrap(mk, uid)

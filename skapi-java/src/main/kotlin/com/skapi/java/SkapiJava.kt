@@ -200,7 +200,10 @@ public class SkapiJava(
      * out on every device; the user can set a password of their own afterwards with a password reset.
      * Fails with code "ACCOUNT_EXISTS" when the account exists and merge was not given: ask the user,
      * then call again with merge. Fails with "MFA_REQUIRED" for an account with an authenticator app:
-     * call verifyMfa(code).
+     * call verifyMfa(code). With record encryption on, encryption can stay locked after the sign-in
+     * (a password account merged with OpenID, or the OpenID logger set up again): unlock it once with
+     * unlockEncryptionWithRecoveryCode(code) in that session (see Skapi.unlockEncryptionWithRecoveryCode),
+     * and later OpenID sign-ins on any device open it by themselves.
      */
     @JvmOverloads
     public fun openIdLogin(token: String, id: String, merge: Any? = null, template: Map<String, *>? = null): CompletableFuture<MutableMap<String, Any?>> =
@@ -298,11 +301,16 @@ public class SkapiJava(
 
     public fun getEncryptionStatus(): CompletableFuture<MutableMap<String, Any?>> = call { map(skapi.getEncryptionStatus()) }
 
+    /** See Skapi.unlockEncryption: after an OpenID merge, the old password also opens it for later OpenID sign-ins. */
     public fun unlockEncryption(password: String): CompletableFuture<MutableMap<String, Any?>> = call { map(skapi.unlockEncryption(password)) }
 
     @JvmOverloads
     public fun lockEncryption(forgetDevice: Boolean = false): CompletableFuture<MutableMap<String, Any?>> = call { map(skapi.lockEncryption(forgetDevice)) }
 
+    /**
+     * See Skapi.unlockEncryptionWithRecoveryCode, which lists when an OpenID user is asked for the code.
+     * In an openIdLogin() session it is needed once: later OpenID sign-ins on any device open the keys.
+     */
     @JvmOverloads
     public fun unlockEncryptionWithRecoveryCode(code: String, password: String? = null): CompletableFuture<MutableMap<String, Any?>> =
         call { map(skapi.unlockEncryptionWithRecoveryCode(code, password)) }

@@ -61,11 +61,31 @@ internal class Core(
      * app never saw it), or null for any other sign-in.
      */
     @Volatile var openIdPasswordUser: String? = null
+    /**
+     * With record encryption on: the password the server handed openIdLogin() for openIdPasswordUser's
+     * sign-in, for that session only. Kept in memory here and nowhere else (never stored, never in
+     * the device store, never logged or sent): unlockEncryption() and unlockEncryptionWithRecoveryCode()
+     * add a keyring wrap under it, so the next openIdLogin() opens the keyring without the recovery
+     * code. Cleared by any other sign-in, by loginWithToken(), by sign-out; a restored session has none.
+     */
+    @Volatile var openIdPassword: String? = null
 
-    /** Sets openIdPasswordUser for a new sign-in as username, in memory and next to its stored tokens. */
-    fun markOpenIdPassword(username: String, on: Boolean) {
+    /**
+     * Sets openIdPasswordUser for a new sign-in as username, in memory and next to its stored tokens,
+     * and openIdPassword (memory only) to password when on and encryption is on.
+     */
+    fun markOpenIdPassword(username: String, on: Boolean, password: String? = null) {
         openIdPasswordUser = if (on) username else null
+        openIdPassword = if (on && enc != null && !password.isNullOrEmpty()) password else null
         pool?.cacheOpenIdPassword(username, on)
+    }
+
+    /** openIdPassword while its openIdLogin() sign-in is still the session, or null for any other session. */
+    fun openIdSignInPassword(): String? {
+        val d = openIdPassword
+        val username = cognitoUsername
+        if (d.isNullOrEmpty() || username.isNullOrEmpty() || openIdPasswordUser != username || user == null) return null
+        return d
     }
     @Volatile var user: JMap? = null
     @Volatile var restored = false
@@ -194,6 +214,9 @@ internal class Core(
                 }
                 adoptSession(username, session)
                 openIdPasswordUser = if (pool.cachedOpenIdPassword(username)) username else null
+                // a session restored from storage was not handed the password: only an openIdLogin()
+                // of this object, for this same user, can have left it here
+                if (openIdPasswordUser == null) openIdPassword = null
                 if (user?.get("anonymous") == true) {
                     // a temporary account restored from storage: check it still exists, and keep it alive
                     startAnonymousKeepAlive(beatNow = true)
@@ -246,6 +269,7 @@ internal class Core(
             session = null
             cognitoUsername = null
             openIdPasswordUser = null
+            openIdPassword = null
             user = null
             signOuts += 1 // a refresh still running from before this point is not adopted
             restoreRefreshedToken = null

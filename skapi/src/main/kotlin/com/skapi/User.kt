@@ -214,7 +214,7 @@ private fun Core.authenticate(name: String, password: String?, raw: Boolean = fa
     try {
         val (srpUsername, session) = if (proof != null) pool.authenticateCustom(username, proof) else pool.authenticate(username, password ?: "")
         adoptSession(srpUsername, session)
-        markOpenIdPassword(srpUsername, isOpenId && proof == null)
+        markOpenIdPassword(srpUsername, isOpenId && proof == null, password)
         disabledAccount = null
         if (proof == null) encAfterLogin(password)
         return userCopy() ?: LinkedHashMap()
@@ -276,7 +276,7 @@ private fun Core.handleChallenge(ch: Challenge, username: String, password: Stri
                     throw SkapiException(err.message ?: "Failed to authenticate user.", err.code, err)
                 }
                 adoptSession(srpUsername, session)
-                markOpenIdPassword(srpUsername, openIdPassword)
+                markOpenIdPassword(srpUsername, openIdPassword, password)
                 encAfterLogin(password)
                 return userCopy() ?: LinkedHashMap()
             }
@@ -363,7 +363,7 @@ internal fun Core.verifyMfa(codeIn: String): JMap {
     }
     pendingMfa = null
     adoptSession(pending.username, session)
-    markOpenIdPassword(pending.username, pending.openIdPassword)
+    markOpenIdPassword(pending.username, pending.openIdPassword, pending.password)
     disabledAccount = null
     encAfterLogin(pending.password)
     return userCopy() ?: LinkedHashMap()

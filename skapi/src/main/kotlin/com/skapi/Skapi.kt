@@ -199,7 +199,11 @@ public class Skapi @JvmOverloads constructor(
      * sign-in. SDK 2.7.0 and older cannot sign in with OpenID on such an account.
      *
      * With record encryption on, the previous password sign-in is kept (the encryption keys are
-     * tied to that password). An account with an authenticator app also keeps it: throws
+     * tied to that password). When that password does not open the keyring, the sign-in succeeds
+     * with encryption locked (getEncryptionStatus() is "locked"): unlock it once in that session with
+     * unlockEncryptionWithRecoveryCode(code) (or, after a merge, unlockEncryption(old password)), and
+     * every later openIdLogin() on any device opens it by itself. An account with an authenticator
+     * app also keeps the previous sign-in: throws
      * "MFA_REQUIRED" as login() does, then call verifyMfa(code). An account with both a password of
      * its own and an authenticator app throws "INVALID_REQUEST": sign in with the password.
      *
@@ -329,13 +333,35 @@ public class Skapi @JvmOverloads constructor(
     /** {"status": "disabled" | "locked" | "unlocked", "reason"?, "user_id"?, "fingerprint"?} */
     public suspend fun getEncryptionStatus(): JsonObject = io { core.getEncryptionStatus().toJsonObject() }
 
-    /** Opens the user's encryption keys with their password (for a session restored from storage). */
+    /**
+     * Opens the user's encryption keys with their password (for a session restored from storage).
+     * In a session openIdLogin() started where encryption stayed locked because the account had a
+     * password of its own before it was merged with OpenID, the account's old password opens it here,
+     * and the keys are also set up for OpenID sign-in: the next openIdLogin() on any device opens them
+     * without it.
+     */
     public suspend fun unlockEncryption(password: String): JsonObject = io { core.unlockEncryption(password).toJsonObject() }
 
     /** Forgets the keys in memory. forgetDevice = true also removes the key kept by the DeviceKeyStore. */
     public suspend fun lockEncryption(forgetDevice: Boolean = false): JsonObject = io { core.lockEncryption(forgetDevice).toJsonObject() }
 
-    /** Opens the keys with the encryption recovery code; with a password, also sets the keys up for it. */
+    /**
+     * Opens the keys with the encryption recovery code and issues a new code (returned as
+     * "encryptionRecoveryCode"; the used code stops working). With a password (the account's current
+     * password, checked first) the keys are also set up for it and the old password's are removed
+     * ("repaired": true): use it after a password reset.
+     *
+     * An OpenID user is asked for the code when openIdLogin() leaves encryption locked because the
+     * keys are set up for something the OpenID sign-in does not have:
+     * - a password account merged with OpenID: the keys are set up for the old password
+     *   (unlockEncryption(old password) also works);
+     * - the OpenID logger was set up again, or the server's key changed: the keys are set up for an
+     *   older OpenID sign-in that no app ever saw, so the code is the only way back.
+     *
+     * Call it in that openIdLogin() session (no password needed; one given there is not checked, the
+     * app never had the account's password): it also sets the keys up for OpenID sign-in, so the code
+     * is needed once and every later openIdLogin() on any device opens them by itself.
+     */
     public suspend fun unlockEncryptionWithRecoveryCode(code: String, password: String? = null): JsonObject =
         io { core.unlockEncryptionWithRecoveryCode(code, password).toJsonObject() }
 
