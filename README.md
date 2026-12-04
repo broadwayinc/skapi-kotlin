@@ -60,6 +60,6 @@ Layout:
 Build: `./gradlew :skapi:jar :skapi-java:jar` (and `./gradlew :skapi-android:assembleRelease` with an Android SDK).
 Offline checks of the record decoding and postRecord validation: `./tests/referencing-owner-rights.sh`.
 
-Documentation: https://jvm.skapi.com
+Documentation: https://kotlin.skapi.com
 
 License: Apache-2.0, broadway Inc.
