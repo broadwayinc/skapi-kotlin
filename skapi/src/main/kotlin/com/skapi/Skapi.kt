@@ -223,9 +223,36 @@ public class Skapi @JvmOverloads constructor(
     /** Starts two-step login setup: {"secret", "uri"}. Show uri as a QR code, then call enableMfa(code). */
     public suspend fun setupMfa(issuer: String? = null, accountName: String? = null): JsonObject = io { core.setupMfa(issuer, accountName).toJsonObject() }
 
-    public suspend fun enableMfa(code: String): String = io { core.enableMfa(code) }
+    /**
+     * Turns two-step login on after setupMfa(), with a code from the authenticator app. Returns
+     * "SUCCESS: MFA has been enabled."
+     *
+     * password (optional): the account password. With it, every other session of the account (other
+     * devices, other apps) is signed out and this one stays signed in: the password is checked,
+     * then the code, then every session is signed out and this object signs in again with the
+     * password before MFA is switched on. A wrong password throws "INCORRECT_USERNAME_OR_PASSWORD"
+     * and nothing changes. A session openIdLogin() signed in with the password the server handed the
+     * SDK has no password the app knows: a password there throws "INVALID_REQUEST" (turn it on
+     * without one). If this object cannot sign in again it is signed out and the call throws
+     * "INVALID_REQUEST"; MFA is then still off. An account that already has MFA on keeps its
+     * sessions. Without password, other sessions stay signed in.
+     */
+    public suspend fun enableMfa(code: String, password: String? = null): String = io { core.enableMfa(code, password) }
 
-    public suspend fun disableMfa(): String = io { core.disableMfa() }
+    /**
+     * Turns off two-step login for the signed-in user. Requires proof: a current code from the
+     * authenticator app, or the account's password. Returns "SUCCESS: MFA has been disabled." (also
+     * when it was already off, with no check).
+     *
+     * A wrong code throws "INVALID_CODE", a wrong password "INCORRECT_USERNAME_OR_PASSWORD", and MFA
+     * stays on. Neither given throws "INVALID_PARAMETER". When both are given the code is used. The
+     * password check does not replace the current session. A session openIdLogin() signed in with
+     * the password the server handed the SDK has no password the app knows: it gives a code (a
+     * password throws "INVALID_REQUEST").
+     *
+     * code: the 6 digit code from the authenticator app. password: the account password.
+     */
+    public suspend fun disableMfa(code: String? = null, password: String? = null): String = io { core.disableMfa(code, password) }
 
     /** {"enabled": true | false} */
     public suspend fun getMfaStatus(): JsonObject = io { core.getMfaStatus().toJsonObject() }

@@ -171,18 +171,20 @@ internal fun Core.requireSession() {
 /**
  * Throws unless password is the signed-in account's current password: an SRP check (InitiateAuth
  * USER_SRP_AUTH, then PASSWORD_VERIFIER) for the account's own username. Used by
- * unlockEncryptionWithRecoveryCode() before it re-wraps the keyring under that password. The
+ * unlockEncryptionWithRecoveryCode() before it re-wraps the keyring under that password, and by
+ * disableMfa(password). Returns true when the password was checked and is correct. The
  * session, its stored tokens and the listeners are not touched, and the check's tokens are dropped.
  * A session openIdLogin() signed in with the password the server handed the SDK is not checked: the
- * app never saw that password, so it cannot give it here. That is kept with the stored tokens, so a
- * restored session is not checked either.
+ * app never saw that password, so it cannot give it here: returns false. That is kept with the
+ * stored tokens, so a restored session is not checked either.
  */
-internal fun Core.verifyCurrentPassword(password: String) {
+internal fun Core.verifyCurrentPassword(password: String): Boolean {
     val username = cognitoUsername
     if (username.isNullOrEmpty() || !signedIn()) throw skErr("User login is required.", "INVALID_REQUEST")
-    if (openIdPasswordUser == username) return
+    if (openIdPasswordUser == username) return false
     try {
         userPool().verifyPassword(username, password)
+        return true
     } catch (err: CognitoError) {
         val message = err.message ?: ""
         if (err.code == "NotAuthorizedException" && "User is disabled." !in message) {
@@ -829,6 +831,16 @@ internal fun Core.wake() {
 
 // ---- authenticator app MFA ------------------------------------------------------------------------
 
+/** A Cognito refusal of an authenticator code (VerifySoftwareToken), as the SDK error the app sees. */
+private fun mfaCodeError(err: CognitoError): SkapiException {
+    if (err.code == "EnableSoftwareTokenMFAException" || err.code == "CodeMismatchException") return SkapiException("Incorrect authenticator code.", "INVALID_CODE", err)
+    if (err.code == "ExpiredCodeException") return SkapiException("This authenticator code was already used. Wait for the next code.", "INVALID_CODE", err)
+    if (err.code in setOf("TooManyRequestsException", "LimitExceededException", "TooManyFailedAttemptsException")) {
+        return SkapiException("Too many attempts. Please try again later.", "REQUEST_EXCEED", err)
+    }
+    return parsedCognitoError(err)
+}
+
 private fun Core.mfaUser(what: String): String {
     requireSession()
     refuseAnonymous(what)
@@ -853,9 +865,33 @@ internal fun Core.setupMfa(issuerIn: String? = null, accountName: String? = null
     return jmap("secret" to secret, "uri" to uri)
 }
 
-internal fun Core.enableMfa(codeIn: String): String {
+/**
+ * Turns authenticator app MFA on after setupMfa(), confirming a code from the app.
+ *
+ * With password, every other session of the account is signed out and this one stays signed in:
+ * the password is checked first (verifyCurrentPassword(), a throwaway SRP sign-in), then the code;
+ * then Cognito signs every session out (GlobalSignOut, this one's refresh token too), this client
+ * signs in again with the password while MFA is still off (so no code is asked for), and only then
+ * MFA is switched on. Without password other sessions stay signed in, as before.
+ *
+ * A session openIdLogin() signed in with the password the server handed the SDK has no password
+ * the app knows: it turns MFA on without password. An account that already has MFA on keeps its
+ * sessions as they are.
+ */
+internal fun Core.enableMfa(codeIn: String, password: String? = null): String {
     val code = mfaCode(codeIn)
-    val token = mfaUser("turn on MFA")
+    mfaUser("turn on MFA")
+    val pw = password ?: ""
+    val username = cognitoUsername ?: throw skErr("User login is required.", "INVALID_REQUEST")
+
+    // Signing the other sessions out takes a sign-in again without a code, so only while MFA is off.
+    val signOutOthers = pw.isNotEmpty() && getMfaStatus()["enabled"] != true
+
+    if (pw.isNotEmpty() && !verifyCurrentPassword(pw)) {
+        throw skErr("This session was signed in with an OpenID provider and has no password to check. Turn on MFA without \"password\".", "INVALID_REQUEST")
+    }
+
+    var token = accessToken()
     try {
         userPool().call("VerifySoftwareToken", token, "UserCode" to code)
     } catch (err: CognitoError) {
@@ -863,9 +899,24 @@ internal fun Core.enableMfa(codeIn: String): String {
             (err.code == "InvalidParameterException" && Regex("software token", RegexOption.IGNORE_CASE).containsMatchIn(err.message ?: ""))) {
             throw SkapiException("Call setupMfa() first.", "INVALID_REQUEST", err)
         }
-        if (err.code == "EnableSoftwareTokenMFAException" || err.code == "CodeMismatchException") throw SkapiException("Incorrect authenticator code.", "INVALID_CODE", err)
-        if (err.code == "TooManyRequestsException" || err.code == "LimitExceededException") throw SkapiException("Too many attempts. Please try again later.", "REQUEST_EXCEED", err)
-        throw parsedCognitoError(err)
+        throw mfaCodeError(err)
+    }
+    if (signOutOthers) {
+        // Every refresh token of the account is revoked, this session's too.
+        try {
+            userPool().call("GlobalSignOut", token)
+        } catch (err: CognitoError) {
+            throw parsedCognitoError(err)
+        }
+        // This client signs in again before MFA is on, so no code is asked for. The new tokens
+        // replace the session in place and are stored as a login stores them.
+        try {
+            authenticate(username, pw, raw = true)
+        } catch (err: Exception) {
+            clearSession()
+            throw SkapiException("Every session was signed out, but this one could not sign in again. MFA is still off: sign in and turn it on again.", "INVALID_REQUEST", err)
+        }
+        token = mfaUser("turn on MFA")
     }
     try {
         userPool().call("SetUserMFAPreference", token, "SoftwareTokenMfaSettings" to jmap("Enabled" to true, "PreferredMfa" to true))
@@ -875,8 +926,38 @@ internal fun Core.enableMfa(codeIn: String): String {
     return "SUCCESS: MFA has been enabled."
 }
 
-internal fun Core.disableMfa(): String {
-    val token = mfaUser("turn off MFA")
+/**
+ * Turns off authenticator app MFA. Requires proof, checked before anything changes:
+ * - code: checked by Cognito against the app the account set up (VerifySoftwareToken). The
+ *   account's MFA settings stay as they are when the code is wrong.
+ * - password: checked by verifyCurrentPassword() (a throwaway SRP sign-in); the current session is
+ *   not touched. A session openIdLogin() signed in with the password the server handed the SDK has
+ *   no password the app knows, so it gives a code instead.
+ * When both are given the code is used. Already off: returns the success message with no check.
+ */
+internal fun Core.disableMfa(codeIn: String? = null, password: String? = null): String {
+    val hasCode = !codeIn.isNullOrEmpty()
+    val hasPassword = !password.isNullOrEmpty()
+    if (!hasCode && !hasPassword) {
+        throw perr("A current code from the authenticator app (\"code\") or the account password (\"password\") is required to turn off MFA.")
+    }
+    val code = if (hasCode) mfaCode(codeIn) else ""
+    mfaUser("turn off MFA")
+
+    if (getMfaStatus()["enabled"] != true) return "SUCCESS: MFA has been disabled."
+
+    val token = accessToken()
+    if (hasCode) {
+        val result = try {
+            userPool().call("VerifySoftwareToken", token, "UserCode" to code)
+        } catch (err: CognitoError) {
+            throw mfaCodeError(err)
+        }
+        if (result["Status"] != "SUCCESS") throw skErr("Incorrect authenticator code.", "INVALID_CODE")
+    } else if (!verifyCurrentPassword(password!!)) {
+        throw skErr("This session was signed in with an OpenID provider and has no password to check. Give a current code from the authenticator app instead.", "INVALID_REQUEST")
+    }
+
     try {
         userPool().call("SetUserMFAPreference", token, "SoftwareTokenMfaSettings" to jmap("Enabled" to false, "PreferredMfa" to false))
     } catch (err: CognitoError) {

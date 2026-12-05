@@ -217,9 +217,22 @@ public class SkapiJava(
     public fun setupMfa(issuer: String? = null, accountName: String? = null): CompletableFuture<MutableMap<String, Any?>> =
         call { map(skapi.setupMfa(issuer, accountName)) }
 
-    public fun enableMfa(code: String): CompletableFuture<String> = call { skapi.enableMfa(code) }
+    /**
+     * See Skapi.enableMfa. With password (optional), every other session of the account is signed
+     * out and this one stays signed in. Fails with "INCORRECT_USERNAME_OR_PASSWORD" for a wrong
+     * password (nothing changed).
+     */
+    @JvmOverloads
+    public fun enableMfa(code: String, password: String? = null): CompletableFuture<String> = call { skapi.enableMfa(code, password) }
 
-    public fun disableMfa(): CompletableFuture<String> = call { skapi.disableMfa() }
+    /**
+     * See Skapi.disableMfa: turns off two-step login with proof, a current code from the
+     * authenticator app or the account password (pass null for the one not given; the code wins
+     * when both are given). Fails with "INVALID_CODE" for a wrong code and
+     * "INCORRECT_USERNAME_OR_PASSWORD" for a wrong password.
+     */
+    @JvmOverloads
+    public fun disableMfa(code: String?, password: String? = null): CompletableFuture<String> = call { skapi.disableMfa(code, password) }
 
     public fun getMfaStatus(): CompletableFuture<MutableMap<String, Any?>> = call { map(skapi.getMfaStatus()) }
 
