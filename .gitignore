@@ -29,6 +29,6 @@ secring.*
 
 PUBLISHING.md
 release.sh
-
+nohup.out
 # Claude Code local state (session worktrees are git checkouts of their own)
 .claude/
