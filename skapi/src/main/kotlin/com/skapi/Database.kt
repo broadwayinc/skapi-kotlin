@@ -343,13 +343,6 @@ internal fun Core.isAdmin(): Boolean {
     return u != null && u["service"] == service && u["owner"] == "skapi"
 }
 
-private fun Core.requireLoginGate(method: String) {
-    val conn = ensureConnection()
-    if (!signedIn() && conn.m("opt")?.get("require_login") == true) {
-        throw skErr("This project requires users to sign in before reading its database, so \"$method\" is not available to a signed-out visitor.", "REQUIRE_LOGIN")
-    }
-}
-
 // ---- query builder ----------------------------------------------------------------------------------
 
 internal fun Core.buildQuery(queryIn: JMap?, isDelete: Boolean): Pair<JMap, Any?> {
@@ -489,7 +482,6 @@ internal fun Core.buildQuery(queryIn: JMap?, isDelete: Boolean): Pair<JMap, Any?
 
 /** Records by id, unique id, table, index, tag or reference. */
 internal fun Core.getRecords(query: JMap?, fetchOptions: JMap? = null): JMap {
-    requireLoginGate("getRecords")
     val (q, refId) = buildQuery(query, false)
     val signedIn = signedIn()
     val result = call("get-records", q, auth = signedIn, method = if (signedIn) "POST" else "GET", fetchOptions = fetchOptions)
