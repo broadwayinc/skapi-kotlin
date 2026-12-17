@@ -189,7 +189,8 @@ private fun multipart(form: JMap): Pair<ByteArray, String> {
 /**
  * Calls another API through Skapi. options: url (required), method, headers, data, params,
  * secretName (a client secret stored on skapi.com; put "$CLIENT_SECRET" where it goes),
- * skapiHeaders, queue, expires, stream, poll (milliseconds between checks), multipart.
+ * skapiHeaders, queue, expires, stream, poll (milliseconds between checks), multipart, notify (status
+ * push for a queued request, on by default for a signed-in user since 2.9.6; false turns it off).
  *
  * Without queue/poll/stream: returns the API's answer. With poll or stream: waits for the answer
  * and returns it, handing streamed text to onStream(text, seq) as it arrives. With a queue and no
@@ -264,6 +265,11 @@ private fun Core.dispatchForward(params: JMap, onStream: ((String, Int) -> Unit)
         val rnd = (1..6).map { ALNUM[secureRandom.nextInt(ALNUM.length)] }.joinToString("")
         params["queue"] = "${(user?.get("user_id") as? String)?.takeIf { it.isNotEmpty() } ?: "anonymous"}-$rnd"
     }
+    // Status push is on by default (2.9.6) for a queued request of a signed-in user: the caller
+    // named a queue, or poll or stream made one above. An explicit "notify" (true or false) is sent
+    // as given. With no user there is no connection to push to, so nothing is added. Only
+    // "notify": true in the server's reply slows the poll down.
+    if (!params.containsKey("notify") && signedIn && truthy(params["queue"])) params["notify"] = true
 
     val body = LinkedHashMap<String, Any?>()
     val url = params["url"]

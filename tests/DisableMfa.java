@@ -207,7 +207,7 @@ public class DisableMfa {
     static final String REAUTH_FAILED = "Every session was signed out, but this one could not sign in again. MFA is still off: sign in and turn it on again.";
 
     public static void main(String[] args) throws Exception {
-        test("version is 2.9.5", () -> eq(com.skapi.CoreKt.SKAPI_VERSION, "2.9.5", "SKAPI_VERSION"));
+        test("version is 2.9.6", () -> eq(com.skapi.CoreKt.SKAPI_VERSION, "2.9.6", "SKAPI_VERSION"));
 
         test("Java API: disableMfa(code) and disableMfa(code, password)", () -> {
             eq(SkapiJava.class.getMethod("disableMfa", String.class).getReturnType().getSimpleName(), "CompletableFuture", "disableMfa(String)");

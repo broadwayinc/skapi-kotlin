@@ -73,7 +73,7 @@ public class ReferencingOwnerRights {
         core.setUser(map("user_id", "user-a"));
         core.setSession(new com.skapi.Session(null, null, null, 0L));
 
-        test("version is 2.9.5", () -> eq(com.skapi.CoreKt.SKAPI_VERSION, "2.9.5", "SKAPI_VERSION"));
+        test("version is 2.9.6", () -> eq(com.skapi.CoreKt.SKAPI_VERSION, "2.9.6", "SKAPI_VERSION"));
 
         test("postRecord accepts source.can_modify_referencing_records as a boolean", () -> {
             Map<String, Object> on = config(map(
