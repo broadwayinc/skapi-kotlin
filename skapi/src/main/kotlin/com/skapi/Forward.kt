@@ -414,7 +414,14 @@ internal fun Core.forwardRequestPoll(
     ensureConnection()
     val auth = signedIn()
     val wakeup = Wakeup()
-    val unwake = if (notify) statusPush.addWaker(fullId) { wakeup.wake() } else null
+    // The server said this request is over (a status frame, or a read). From then on it is read at the
+    // normal interval until the result is in hand: no frame will follow, so a read that still found it
+    // running must not wait a heartbeat (skapi-js 2.9.7).
+    val over = java.util.concurrent.atomic.AtomicBoolean(false)
+    val unwake = if (notify) statusPush.addWaker(fullId) { status ->
+        if (status != "pending" && status != "running") over.set(true)
+        wakeup.wake()
+    } else null
     val unhold = if (notify) statusPush.hold() else null
     try {
         var cursor = 0L
@@ -433,7 +440,7 @@ internal fun Core.forwardRequestPoll(
             // a sign in; not a failure, since a check that sends nothing costs nothing.
             if (auth && (session == null || user == null)) continue
             // Status frames are arriving: read when one names this request, otherwise as a heartbeat.
-            if (!woken && notify && statusPush.warm() && lastPollAt != null &&
+            if (!woken && !over.get() && notify && statusPush.warm() && lastPollAt != null &&
                 (System.nanoTime() - lastPollAt) / 1_000_000 < STATUS_PUSH_IDLE_POLL_MS) continue
             try {
                 while (true) {
@@ -466,8 +473,13 @@ internal fun Core.forwardRequestPoll(
                         stalled = 0
                         break
                     }
-                    stalled = if (more) stalled + 1 else 0
-                    if (more && stalled < STREAM_DEGRADED_RETRIES) break
+                    over.set(true)
+                    // A read that ends before the stream's last seq (final_seq, when the server sends
+                    // one): chunk reads can lag the writes by a moment. A few more ticks, as for "more".
+                    val last = if (envelope) (rm!!["final_seq"] as? Number)?.toLong() else null
+                    val short = onStream != null && last != null && rm!!["status"] == "resolved" && cursor < last
+                    stalled = if (more || short) stalled + 1 else 0
+                    if ((more || short) && stalled < STREAM_DEGRADED_RETRIES) break
                     return result
                 }
             } catch (e: SkapiException) {

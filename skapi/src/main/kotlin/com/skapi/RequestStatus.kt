@@ -98,7 +98,7 @@ internal class StatusPush(private val core: Core) {
     private var attaching = false
     private var retryTimer: ScheduledFuture<*>? = null
     private var lingerTimer: ScheduledFuture<*>? = null
-    private val wakers = ConcurrentHashMap<String, CopyOnWriteArrayList<() -> Unit>>()
+    private val wakers = ConcurrentHashMap<String, CopyOnWriteArrayList<(String) -> Unit>>()
     private val listeners = CopyOnWriteArrayList<StatusListener>()
 
     /** The server acknowledged `notify` on a dispatch. */
@@ -113,8 +113,8 @@ internal class StatusPush(private val core: Core) {
      */
     fun warm(): Boolean = acked && frameSeen && live?.socketOpen() == true
 
-    /** Runs `wake` whenever a frame names this request. Returns the unregister. */
-    fun addWaker(id: String, wake: () -> Unit): () -> Unit {
+    /** Runs `wake` with the new status whenever a frame names this request. Returns the unregister. */
+    fun addWaker(id: String, wake: (String) -> Unit): () -> Unit {
         val key = shortRequestId(id)
         val set = wakers.computeIfAbsent(key) { CopyOnWriteArrayList() }
         set.add(wake)
@@ -213,7 +213,7 @@ internal class StatusPush(private val core: Core) {
             (e["t"] as? Number)?.let { event["updated"] = it }
             (e["att"] as? Number)?.let { event["executed"] = it }
             wakers[id]?.forEach { wake ->
-                try { wake() } catch (err: Exception) { Logger.getLogger("skapi").warning("request status waker threw $err") }
+                try { wake(status) } catch (err: Exception) { Logger.getLogger("skapi").warning("request status waker threw $err") }
             }
             emit(event)
         }
