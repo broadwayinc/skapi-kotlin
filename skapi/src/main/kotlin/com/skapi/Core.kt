@@ -7,7 +7,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.ThreadFactory
 
 /** The version of skapi-kotlin, sent to the server as skapi_version. */
-public const val SKAPI_VERSION: String = "2.9.7"
+public const val SKAPI_VERSION: String = "2.9.8"
 
 internal const val TOKEN_REFRESH_SKEW_SECONDS = 60 * 60 // refresh the ID token when it has less than an hour left
 
@@ -111,7 +111,7 @@ internal class Core(
 
     // per-instance state, as in skapi-js
     val privateAccessKey: MutableMap<String, String> = ConcurrentHashMap()
-    val myUniqueIds: MutableMap<String, MutableMap<String, String>> = ConcurrentHashMap()
+    val myUniqueIds = UniqueIdCache()
     /** getFile url given out -> the stored file url */
     val handedOutFileUrls: MutableMap<String, String> = ConcurrentHashMap()
     @Volatile var pendingMfa: PendingMfa? = null

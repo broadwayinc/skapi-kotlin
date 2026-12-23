@@ -300,10 +300,7 @@ internal fun Core.scope(service: Any? = null, owner: Any? = null): String =
     "${(service as? String)?.takeIf { it.isNotEmpty() } ?: this.service}/${(owner as? String)?.takeIf { it.isNotEmpty() } ?: this.owner}"
 
 /** Drops every remembered unique_id that points at one of these records (renamed or deleted). */
-private fun Core.forgetUniqueIdsOf(scope: String, recordIds: Collection<String>) {
-    val known = myUniqueIds[scope] ?: return
-    for (uid in known.entries.filter { it.value in recordIds }.map { it.key }) known.remove(uid)
-}
+private fun Core.forgetUniqueIdsOf(scope: String, recordIds: Collection<String>) = myUniqueIds.forgetRecords(scope, recordIds)
 
 /** After a write: the record's current unique_id, and none of its earlier ones. */
 private fun Core.rememberUniqueId(scope: String, record: JMap) {
@@ -311,7 +308,7 @@ private fun Core.rememberUniqueId(scope: String, record: JMap) {
     if (rid.isNullOrEmpty()) return
     forgetUniqueIdsOf(scope, listOf(rid))
     val uid = record.s("unique_id")
-    if (!uid.isNullOrEmpty()) myUniqueIds.getOrPut(scope) { java.util.concurrent.ConcurrentHashMap() }[uid] = rid
+    if (!uid.isNullOrEmpty()) myUniqueIds.set(scope, uid, rid)
 }
 
 /**
@@ -357,7 +354,7 @@ internal fun Core.buildQuery(queryIn: JMap?, isDelete: Boolean): Pair<JMap, Any?
         val single = query["record_id"]?.takeIf { truthy(it) } ?: query["unique_id"]
         if (single is List<*>) {
             if (query.containsKey("unique_id")) {
-                for (uid in single) myUniqueIds[scope]?.remove(uid as String)
+                for (uid in single) myUniqueIds.remove(scope, uid as String)
             } else if (isDelete) {
                 forgetUniqueIdsOf(scope, single.map { it as String }.toSet())
             }
@@ -366,9 +363,9 @@ internal fun Core.buildQuery(queryIn: JMap?, isDelete: Boolean): Pair<JMap, Any?
         single as String
         isReferenceFetch = single
         cachedPrivateKey(single)?.let { query["private_key"] = it }
-        val cached = myUniqueIds[scope]?.get(single)
+        val cached = myUniqueIds.get(scope, single)
         if (isDelete) {
-            myUniqueIds[scope]?.remove(single)
+            myUniqueIds.remove(scope, single)
             if (query.containsKey("record_id")) forgetUniqueIdsOf(scope, listOf(single))
         } else if (cached != null) {
             query["record_id"] = cached
@@ -651,7 +648,7 @@ internal fun Core.setupPostConfig(config: JMap?): Pair<JMap, String?> {
 
     if (c["record_id"] != null) {
         val rid = c["record_id"]
-        val cached = if (rid is String) myUniqueIds[scope]?.get(rid) else null
+        val cached = if (rid is String) myUniqueIds.get(scope, rid) else null
         out["record_id"] = cached ?: validateString(rid, "record_id", maxLength = 0)
     }
     if (c.containsKey("unique_id")) {
@@ -731,7 +728,7 @@ internal fun Core.setupPostConfig(config: JMap?): Pair<JMap, String?> {
             ref == null -> out["reference"] = jmap("record_id" to null)
             !truthy(ref) -> {}
             ref is String -> {
-                val r = myUniqueIds[scope]?.get(ref) ?: ref
+                val r = myUniqueIds.get(scope, ref) ?: ref
                 out["reference"] = r
                 isReferencePost = r
             }

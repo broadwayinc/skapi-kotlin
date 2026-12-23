@@ -5,9 +5,9 @@ The [Skapi](https://www.skapi.com) backend for Kotlin, Android and Java: sign us
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.skapi:skapi-kotlin:2.9.7")
-    implementation("com.skapi:skapi-android:2.9.7") // Android apps: session storage, device key store, lifecycle
-    implementation("com.skapi:skapi-java:2.9.7")    // Java code: CompletableFuture methods, plain Java maps and lists
+    implementation("com.skapi:skapi-kotlin:2.9.8")
+    implementation("com.skapi:skapi-android:2.9.8") // Android apps: session storage, device key store, lifecycle
+    implementation("com.skapi:skapi-java:2.9.8")    // Java code: CompletableFuture methods, plain Java maps and lists
 }
 ```
 
