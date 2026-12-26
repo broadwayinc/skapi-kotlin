@@ -327,7 +327,8 @@ internal class Requester(
         }
 
         // paging: a query asked again with fetchMore continues from the last startKey it got
-        var historyKey: String? = null
+        var series: MutableList<String>? = null
+        var historyKey = ""
         val bm = body.asMap()
         if (bm != null) {
             val startKey = bm["startKey"]
@@ -347,7 +348,10 @@ internal class Requester(
             historyKey = md5Hex(fingerprint + "/" + jsJson(sortedKeys(paramsForKey)))
             val history = startKeyHistory.getOrPut(dest) { ConcurrentHashMap() }
             if (!fetchMore) {
-                history.remove(historyKey)
+                // A new list: it replaces the one before it now, not when its first page arrives, so
+                // a page still on its way to the old list cannot leave its place in the new one.
+                // One that was only asked for so far is shared: its first page answers both.
+                if (history[historyKey]?.isEmpty() != true) history[historyKey] = java.util.Collections.synchronizedList(mutableListOf())
             } else {
                 val seen = history[historyKey]
                 if (!seen.isNullOrEmpty()) {
@@ -358,6 +362,7 @@ internal class Requester(
                     bm["startKey"] = parseJson(last)
                 }
             }
+            series = history.getOrPut(historyKey) { java.util.Collections.synchronizedList(mutableListOf()) }
         }
 
         val headers = LinkedHashMap<String, String>()
@@ -394,13 +399,17 @@ internal class Requester(
         var result = send(url, m, headers, payload, raw, control = control)
 
         val rm = result.asMap()
-        if (historyKey != null && rm != null && truthy(rm["startKey"])) {
-            val seen = startKeyHistory.getOrPut(dest) { ConcurrentHashMap() }.getOrPut(historyKey) { java.util.Collections.synchronizedList(mutableListOf()) }
+        // A list started over since has a series of its own: this place is not written there.
+        val seen = series
+        if (seen != null && rm != null && truthy(rm["startKey"])) {
             val entry = if (rm["startKey"] == "end") "end" else jsJson(rm["startKey"])
             if (entry !in seen) seen.add(entry)
             val out = jmap("startKeyHistory" to seen.toMutableList<Any?>())
             out.putAll(rm)
             result = out
+        } else if (seen != null && seen.isEmpty()) {
+            // no list: a post, a single answer
+            startKeyHistory[dest]?.let { if (it[historyKey] === seen) it.remove(historyKey) }
         }
         return result
     }

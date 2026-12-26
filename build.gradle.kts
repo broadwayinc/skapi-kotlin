@@ -7,5 +7,5 @@ plugins {
 
 allprojects {
     group = "com.skapi"
-    version = "2.9.8"
+    version = "2.9.9"
 }
