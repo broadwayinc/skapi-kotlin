@@ -524,6 +524,12 @@ internal fun Core.deleteRecords(query: JMap, fetchOptions: JMap? = null): Any? {
     return result
 }
 
+/** "grp_<two digits>" and "grp_pv" (private), the counts per access group in an answer, by the name they are returned under. */
+private fun groupCountName(key: String): String {
+    val x = key.substring(4)
+    return "number_of_records_in_access_group_" + (mapOf("pv" to "private", "00" to "public", "01" to "authorized", "99" to "admin")[x] ?: x)
+}
+
 internal fun Core.getTables(query: JMap?, fetchOptions: JMap? = null): Any? {
     val qm = query ?: LinkedHashMap()
     val p = LinkedHashMap<String, Any?>()
@@ -531,14 +537,10 @@ internal fun Core.getTables(query: JMap?, fetchOptions: JMap? = null): Any? {
     if (qm.containsKey("condition")) p["condition"] = condition(qm["condition"], CONDITIONS_NE)
     for (k in listOf("service", "owner")) if (qm.containsKey(k)) p[k] = qm[k]
     val res = call("get-table", p, auth = signedIn(), fetchOptions = fetchOptions)
-    val names = mapOf("pv" to "private", "00" to "public", "01" to "authorized", "99" to "admin")
     for (item in res.asMap().l("list") ?: emptyList<Any?>()) {
         val im = item.asMap() ?: continue
         for (k in im.keys.toList()) {
-            if (k.startsWith("grp_")) {
-                val x = k.substring(4)
-                im["number_of_records_in_access_group_${names[x] ?: x}"] = im.remove(k)
-            }
+            if (k.startsWith("grp_")) im[groupCountName(k)] = im.remove(k)
         }
         for ((old, new) in listOf("cnt_rec" to "number_of_records", "tbl" to "table", "srvc" to "service")) {
             if (im.containsKey(old)) im[new] = im.remove(old)
@@ -562,8 +564,12 @@ internal fun Core.getTags(query: JMap?, fetchOptions: JMap? = null): Any? {
         rm["list"] = list.map { item ->
             val im = item.asMap()
             val parts = (im.s("tag") ?: "").split("/")
-            jmap("table" to decodeDelimiters(if (parts.size > 1) parts[1] else ""), "tag" to decodeDelimiters(parts[0]),
-                "number_of_records" to im?.get("cnt_rec"))
+            val groups = im?.filterKeys { it.startsWith("grp_") } ?: emptyMap()
+            val out = jmap("table" to decodeDelimiters(if (parts.size > 1) parts[1] else ""), "tag" to decodeDelimiters(parts[0]),
+                // a backend without counts per access group sends the total only
+                "number_of_records" to if (groups.isEmpty()) im?.get("cnt_rec") else groups.values.sumOf { (it as? Number)?.toLong() ?: 0L })
+            for ((k, v) in groups) out[groupCountName(k)] = v
+            out
         }.toMutableList<Any?>()
     }
     return res
