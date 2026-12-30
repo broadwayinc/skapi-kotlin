@@ -525,10 +525,9 @@ internal fun Core.deleteRecords(query: JMap, fetchOptions: JMap? = null): Any? {
 }
 
 /** "grp_<two digits>" and "grp_pv" (private), the counts per access group in an answer, by the name they are returned under. */
-private fun groupCountName(key: String): String {
-    val x = key.substring(4)
-    return "number_of_records_in_access_group_" + (mapOf("pv" to "private", "00" to "public", "01" to "authorized", "99" to "admin")[x] ?: x)
-}
+private fun groupCountName(key: String): String = "number_of_records_in_access_group_" + groupName(key.substring(4))
+
+private fun groupName(group: String): String = mapOf("pv" to "private", "00" to "public", "01" to "authorized", "99" to "admin")[group] ?: group
 
 internal fun Core.getTables(query: JMap?, fetchOptions: JMap? = null): Any? {
     val qm = query ?: LinkedHashMap()
@@ -612,6 +611,16 @@ internal fun Core.getIndexes(query: JMap?, fetchOptions: JMap? = null): Any? {
             val item = jmap("table" to decodeDelimiters(if (parts.size > 1) parts[1] else ""), "index" to decodeDelimiters(if (parts.size > 2) parts[2] else ""),
                 "number_of_records" to im["cnt_rec"])
             for ((k, v) in rename) if (im.containsKey(k)) item[v] = im[k]
+            im["grp"].asMap()?.let { groups ->
+                // the same numbers for each access group the caller may read
+                val out = LinkedHashMap<String, Any?>()
+                for ((g, n) in groups) {
+                    val numbers = jmap("number_of_records" to n.asMap()?.get("cnt_rec"))
+                    for ((k, v) in rename) n.asMap()?.let { if (it.containsKey(k)) numbers[v] = it[k] }
+                    out[groupName(g)] = numbers
+                }
+                item["access_groups"] = out
+            }
             item
         }.toMutableList<Any?>()
     }
