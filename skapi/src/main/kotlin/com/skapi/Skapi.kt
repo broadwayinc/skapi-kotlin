@@ -290,9 +290,9 @@ public class Skapi @JvmOverloads constructor(
     public suspend fun getTags(query: JsonObject? = null, fetchOptions: FetchOptions? = null): JsonObject =
         io { core.getTags(query?.toAny().asMap(), fetchOptions?.toMap()).toJsonObject() }
 
-    /** The indexes of a table, with counts, totals and averages. */
-    public suspend fun getIndexes(query: JsonObject, fetchOptions: FetchOptions? = null): JsonObject =
-        io { core.getIndexes(query.toAny().asMap(), fetchOptions?.toMap()).toJsonObject() }
+    /** The indexes of a table (or every table), with counts, totals and averages. */
+    public suspend fun getIndexes(query: JsonObject? = null, fetchOptions: FetchOptions? = null): JsonObject =
+        io { core.getIndexes(query?.toAny().asMap(), fetchOptions?.toMap()).toJsonObject() }
 
     /** Unique IDs and the records they point at. */
     public suspend fun getUniqueId(query: JsonObject? = null, fetchOptions: FetchOptions? = null): JsonObject =

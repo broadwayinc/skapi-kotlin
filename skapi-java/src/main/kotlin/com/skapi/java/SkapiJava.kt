@@ -269,8 +269,8 @@ public class SkapiJava(
         call { map(skapi.getTags(objOrNull(query), fetchOptions)) }
 
     @JvmOverloads
-    public fun getIndexes(query: Map<String, *>, fetchOptions: FetchOptions? = null): CompletableFuture<MutableMap<String, Any?>> =
-        call { map(skapi.getIndexes(obj(query), fetchOptions)) }
+    public fun getIndexes(query: Map<String, *>? = null, fetchOptions: FetchOptions? = null): CompletableFuture<MutableMap<String, Any?>> =
+        call { map(skapi.getIndexes(objOrNull(query), fetchOptions)) }
 
     @JvmOverloads
     public fun getUniqueId(query: Map<String, *>? = null, fetchOptions: FetchOptions? = null): CompletableFuture<MutableMap<String, Any?>> =

@@ -576,8 +576,9 @@ internal fun Core.getTags(query: JMap?, fetchOptions: JMap? = null): Any? {
 
 internal fun Core.getIndexes(query: JMap?, fetchOptions: JMap? = null): Any? {
     val qm = query ?: LinkedHashMap()
-    if (!truthy(qm["table"])) throw perr("\"table\" is required.")
-    val p = jmap("table" to tableName(qm["table"], "table", allowEmpty = true))
+    val p = jmap()
+    // without a table: the indexes of every table
+    if (truthy(qm["table"])) p["table"] = tableName(qm["table"], "table", allowEmpty = true)
     if (qm.containsKey("index")) p["index"] = indexName(qm["index"], "index.name")
     if (qm.containsKey("order")) {
         val o = qm["order"]
