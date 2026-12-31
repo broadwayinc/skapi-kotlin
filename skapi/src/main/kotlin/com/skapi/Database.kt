@@ -529,6 +529,8 @@ private fun groupCountName(key: String): String = "number_of_records_in_access_g
 
 private fun groupName(group: String): String = mapOf("pv" to "private", "00" to "public", "01" to "authorized", "99" to "admin")[group] ?: group
 
+/** The project's tables: record counts, size, and last_updated, when a record in the table was last added, edited,
+ *  moved to another access group or deleted (ms; missing when not since 2026-12-31). */
 internal fun Core.getTables(query: JMap?, fetchOptions: JMap? = null): Any? {
     val qm = query ?: LinkedHashMap()
     val p = LinkedHashMap<String, Any?>()
@@ -549,6 +551,8 @@ internal fun Core.getTables(query: JMap?, fetchOptions: JMap? = null): Any? {
     return res
 }
 
+/** The tags of a table, or of the project. Without table and tag: every tag, the most used first, or the least used
+ *  first with ascending = true. */
 internal fun Core.getTags(query: JMap?, fetchOptions: JMap? = null): Any? {
     val qm = query ?: LinkedHashMap()
     val p = LinkedHashMap<String, Any?>()
